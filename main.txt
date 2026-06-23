@@ -1,0 +1,56 @@
+@app.post("/assistant/pc_config")
+async def analyze_pc_config(req: PCConfigRequest):
+    if req.budget <= 0:
+        raise HTTPException(status_code=400, detail="Бюджет должен быть больше 0")
+
+    city = req.city or "Алматы"
+
+    try:
+        # 1. СНАЧАЛА ищем товары
+        shop_results = []
+        if req.component_to_upgrade.lower() != "all":
+            shop_results = await parse_shop_kz(req.component_to_upgrade)
+        
+        # 2. Формируем "базу знаний" для ИИ из того, что реально нашли
+        # Формируем "базу знаний" для ИИ, используя верные ключи: title и price_kzt
+        items_context = ""
+        if shop_results:
+            items_context = "ДОСТУПНЫЕ ТОВАРЫ:\n"
+            for i in shop_results[:7]:
+                name = i.get('title', 'Товар без названия')
+                price = i.get('price_kzt', '0')
+                items_context += f"- {name} (Цена: {price} тг)\n"
+        else:
+            items_context = "Конкретные товары по запросу не найдены (пользователь запросил апгрейд всей системы 'all')."
+        # ===3. : Строгий промпт для ИИ ===
+        # Жестко требуем точные вендоры и проверку совместимости.
+        prompt = (
+            f"ВНИМАНИЕ: Твоя задача — экспертный апгрейд ПК. "
+            f"Текущая цель: {req.component_to_upgrade}. "
+            f"ЕСЛИ В СПИСКЕ НИЖЕ ТОВАРЫ НЕ ОТНОСЯТСЯ К КОМПЛЕКТУЮЩИМ ПК (например, пульты, кабели, чехлы), "
+            f"ПОЛНОСТЬЮ ИГНОРИРУЙ ЭТИ ТОВАРЫ. "
+            f"Используй только те товары, которые подходят для апгрейда ПК.\n"
+            f"СПИСОК ТОВАРОВ:\n{items_context}\n"
+            f"Сделай разбор железа для апгрейда в бюджете {req.budget} тенге."
+        )
+        
+        # Получаем умный совет от ИИ
+        ai_suggestion = await send_message(prompt)
+
+        # === ЭТАП 2: Автоматический поиск на shop.kz ===
+        # Передаем то, что ищет юзер, в твой уже готовый парсер магазина.
+        # (Если юзер ввел "RTX 5070", парсер найдет реальные цены)
+        
+        # === ЭТАП 3: Формируем итоговый ответ ===
+        return {
+            "status": "success",
+            "city": city,
+            "budget_analyzed": req.budget,
+            "ai_expert_advice": ai_suggestion,
+            "shop_kz_availability": shop_results  # Отдаем реальные товары на фронтенд!
+        }
+        
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=f"Ошибка: {repr(e)}")
